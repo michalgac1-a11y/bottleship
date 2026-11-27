@@ -1374,6 +1374,9 @@ export class VertexConverter {
             }
 
             const result = outBuffer && outBuffer.length >= dstSize ? outBuffer : new Uint8Array(dstSize);
+            // outBuffer is a reused scratch sized for the largest draw so far; callers upload
+            // what is returned, so it must be exactly this draw's vertices.
+            const converted = result.length === dstSize ? result : result.subarray(0, dstSize);
 
             // Create Float32 view for efficient writes
             const dstF32 = new Float32Array(result.buffer, result.byteOffset, dstSize / 4);
@@ -1505,7 +1508,7 @@ export class VertexConverter {
                     }
 
                     profiler.end("VertexConverter.convertCPU");
-                    return result;
+                    return converted;
                 }
             }
 
@@ -1639,7 +1642,7 @@ export class VertexConverter {
                 ddraw.incrementFrameCounter("vertexBytes", dstSize);
             }
 
-            return result;
+            return converted;
         } catch (error) {
             Logger.error(
                 LogCategory.SYSTEM,

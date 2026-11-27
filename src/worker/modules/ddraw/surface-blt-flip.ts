@@ -1336,12 +1336,13 @@ export function createSurfaceBltFlipExports(context: DDrawContext): Record<strin
             if (!srcState.gpuTexture) ensureGpuTextureForBlt(srcState, context, mem, resolveSurfaceTextureFormat(dstState));
             if (!srcState.gpuTexture) return false;
             const colorKey = useColorKey ? srcState.srcColorKey : undefined;
+            // Recorded into the executor's open encoder: a HUD is dozens of these per frame, and
+            // a submit each is what it cost. Later writes to either texture submit them first.
             if (colorKey) {
                 context.executor.blitWithColorKey(srcState, dstState, srcRect, dstRect, colorKey);
             } else {
                 context.executor.blitWithShaderCopy(srcState, dstState, srcRect, dstRect);
             }
-            context.executor.flush();
             setAuthorityGpu(dstState);
             (dstState as { surfaceEverWritten?: boolean }).surfaceEverWritten = true;
             recordSurfaceOp("bltfast", colorKey ? "gpu:mixed:colorkey" : "gpu:mixed", dstState, srcState, dstRect, srcRect, colorKey);

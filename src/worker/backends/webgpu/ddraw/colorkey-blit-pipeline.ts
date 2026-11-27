@@ -49,6 +49,15 @@ export interface ColorKeyBlitConfig {
 const UNIFORM_SIZE = 48;
 
 /**
+ * Every blit recorded into one encoder needs its own uniform slot: queue.writeBuffer lands
+ * before the whole command buffer runs, so blits sharing one slot would all read the last
+ * blit's rect and key. Slots are bound by dynamic offset and handed out per encoder; 256 is
+ * the WebGPU default minUniformBufferOffsetAlignment.
+ */
+const SLOT_STRIDE = 256;
+const SLOTS_PER_CHUNK = 64;
+
+/**
  * Colorkey blit pipeline manager.
  * Caches pipelines by destination format and provides efficient GPU blitting with colorkey transparency.
  */
@@ -65,8 +74,13 @@ export class ColorKeyBlitPipeline {
     private pipelineLayout: GPUPipelineLayout | null = null;
     private pointSampler: GPUSampler | null = null;
     private linearSampler: GPUSampler | null = null;
-    private uniformBuffer: GPUBuffer | null = null;
+    private uniformChunks: GPUBuffer[] = [];
     private vertexBuffer: GPUBuffer | null = null;
+    /** The encoder the handed-out slots belong to. An encoder is single-use, so a new one
+     *  means the previous was finished and its slots are free again. */
+    private slotEncoder: GPUCommandEncoder | null = null;
+    private nextSlot = 0;
+    private readonly uniformScratch = new Float32Array(UNIFORM_SIZE / 4);
 
     constructor(device: GPUDevice, queue: GPUQueue) {
         this.device = device;
@@ -86,7 +100,7 @@ export class ColorKeyBlitPipeline {
                 {
                     binding: 0,
                     visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-                    buffer: { type: "uniform" },
+                    buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: UNIFORM_SIZE },
                 },
                 // binding 1: source texture
                 {
@@ -120,12 +134,6 @@ export class ColorKeyBlitPipeline {
             minFilter: "linear",
             addressModeU: "clamp-to-edge",
             addressModeV: "clamp-to-edge",
-        });
-
-        // Create uniform buffer
-        this.uniformBuffer = this.device.createBuffer({
-            size: UNIFORM_SIZE,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
 
         // Create vertex buffer for full-screen quad (4 vertices, 2 floats each)
@@ -195,7 +203,7 @@ export class ColorKeyBlitPipeline {
      * @param config Blit configuration
      */
     blit(encoder: GPUCommandEncoder, config: ColorKeyBlitConfig): void {
-        if (!this.uniformBuffer || !this.vertexBuffer || !this.pointSampler ||
+        if (!this.vertexBuffer || !this.pointSampler ||
             !this.linearSampler || !this.bindGroupLayout) {
             Logger.warn(LogCategory.DDRAW, `ColorKeyBlitPipeline: Not initialized`);
             return;
@@ -214,21 +222,35 @@ export class ColorKeyBlitPipeline {
 
         // Write uniform data
         const enableColorKey = config.enableColorKey !== false;
-        const uniformData = new Float32Array([
-            // srcRect (UV coordinates)
-            srcU0, srcV0, srcU1, srcV1,
-            // colorKeyLow (r, g, b, epsilon)
-            config.colorKeyLow.r, config.colorKeyLow.g, config.colorKeyLow.b, epsilon,
-            // colorKeyHigh (r, g, b, enableFlag)
-            config.colorKeyHigh.r, config.colorKeyHigh.g, config.colorKeyHigh.b, enableColorKey ? 1 : 0,
-        ]);
-        this.queue.writeBuffer(this.uniformBuffer, 0, uniformData);
+        const u = this.uniformScratch;
+        // srcRect (UV coordinates)
+        u[0] = srcU0; u[1] = srcV0; u[2] = srcU1; u[3] = srcV1;
+        // colorKeyLow (r, g, b, epsilon)
+        u[4] = config.colorKeyLow.r; u[5] = config.colorKeyLow.g; u[6] = config.colorKeyLow.b; u[7] = epsilon;
+        // colorKeyHigh (r, g, b, enableFlag)
+        u[8] = config.colorKeyHigh.r; u[9] = config.colorKeyHigh.g; u[10] = config.colorKeyHigh.b; u[11] = enableColorKey ? 1 : 0;
+
+        if (encoder !== this.slotEncoder) {
+            this.slotEncoder = encoder;
+            this.nextSlot = 0;
+        }
+        const slot = this.nextSlot++;
+        const chunkIndex = Math.floor(slot / SLOTS_PER_CHUNK);
+        while (this.uniformChunks.length <= chunkIndex) {
+            this.uniformChunks.push(this.device.createBuffer({
+                size: SLOT_STRIDE * SLOTS_PER_CHUNK,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            }));
+        }
+        const chunk = this.uniformChunks[chunkIndex];
+        const offset = (slot % SLOTS_PER_CHUNK) * SLOT_STRIDE;
+        this.queue.writeBuffer(chunk, offset, u);
 
         // Create bind group for this blit
         const bindGroup = this.device.createBindGroup({
             layout: this.bindGroupLayout,
             entries: [
-                { binding: 0, resource: { buffer: this.uniformBuffer } },
+                { binding: 0, resource: { buffer: chunk, size: UNIFORM_SIZE } },
                 { binding: 1, resource: config.srcView },
                 { binding: 2, resource: config.filter === "linear" ? this.linearSampler : this.pointSampler },
             ],
@@ -246,7 +268,7 @@ export class ColorKeyBlitPipeline {
         });
 
         renderPass.setPipeline(pipeline);
-        renderPass.setBindGroup(0, bindGroup);
+        renderPass.setBindGroup(0, bindGroup, [offset]);
         renderPass.setVertexBuffer(0, this.vertexBuffer);
 
         // Set viewport and scissor to destination rect for correct clipping
@@ -280,10 +302,10 @@ export class ColorKeyBlitPipeline {
      * Release GPU resources
      */
     destroy(): void {
-        if (this.uniformBuffer) {
-            this.uniformBuffer.destroy();
-            this.uniformBuffer = null;
-        }
+        for (const chunk of this.uniformChunks) chunk.destroy();
+        this.uniformChunks = [];
+        this.slotEncoder = null;
+        this.nextSlot = 0;
         if (this.vertexBuffer) {
             this.vertexBuffer.destroy();
             this.vertexBuffer = null;

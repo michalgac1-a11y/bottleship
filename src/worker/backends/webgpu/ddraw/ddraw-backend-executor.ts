@@ -23,6 +23,8 @@ import {
     PixelFormat,
     quantizeColorKey,
     uploadToGPUTexture,
+    noteTextureWrite,
+    setTextureWriteListener,
     applyColorKeyToRGBA,
     colorKeyChanged,
 } from "../../../modules/ddraw/gpu-texture-utils";
@@ -344,6 +346,12 @@ export class DDrawWebGPUExecutor {
     // Per-surface multisample COLOR texture manager (quality.msaa override). No-op when msaa===1.
     private msaaColorManager!: MsaaColorManager;
     private colorKeyBlitPipeline!: ColorKeyBlitPipeline;
+    /** Textures that blits recorded into the open encoder read or write, valid for
+     *  `pendingBlitEpoch` only. A queue-level write to one of them would land before those
+     *  blits run, so it submits them first (see onTextureWrite). */
+    private readonly pendingBlitTextures = new Set<GPUTexture>();
+    private pendingBlitEpoch = 0;
+    private readonly textureWriteListener = (texture: GPUTexture): void => this.onTextureWrite(texture);
     private vertexConverter!: VertexConverter;
     private textureConverter!: TextureConverter;
 
@@ -576,6 +584,7 @@ export class DDrawWebGPUExecutor {
         );
         this.msaaColorManager = new MsaaColorManager(this.device);
         this.colorKeyBlitPipeline = new ColorKeyBlitPipeline(this.device, this.queue);
+        setTextureWriteListener(this.textureWriteListener);
         this.vertexConverter = new VertexConverter(this.device, this.queue);
         this.textureConverter = new TextureConverter(this.device, this.queue);
 
@@ -807,6 +816,8 @@ export class DDrawWebGPUExecutor {
         this.msaaColorManager.destroy();
         this.clearPipeline.destroy();
         this.colorKeyBlitPipeline.destroy();
+        setTextureWriteListener(null);
+        this.pendingBlitTextures.clear();
 
         if (this.dummyTexture) {
             this.dummyTexture.destroy();
@@ -2092,6 +2103,20 @@ export class DDrawWebGPUExecutor {
         }
     }
 
+    private notePendingBlit(src: GPUTexture, dst: GPUTexture): void {
+        if (this.pendingBlitEpoch !== this.encoderEpoch) {
+            this.pendingBlitTextures.clear();
+            this.pendingBlitEpoch = this.encoderEpoch;
+        }
+        this.pendingBlitTextures.add(src);
+        this.pendingBlitTextures.add(dst);
+    }
+
+    private onTextureWrite(texture: GPUTexture): void {
+        if (this.pendingBlitEpoch !== this.encoderEpoch || !this.pendingBlitTextures.has(texture)) return;
+        this.flush(false);
+    }
+
     /**
      * GPU blit with colorkey transparency.
      * Uses a render pass with fragment shader that discards colorkey-matching pixels.
@@ -2179,6 +2204,8 @@ export class DDrawWebGPUExecutor {
             colorKeyHigh,
             enableColorKey: true,
         });
+
+        this.notePendingBlit(srcState.gpuTexture, dstState.gpuTexture);
 
         // Mark destination as GPU authoritative
         setAuthorityGpu(dstState);
@@ -2278,6 +2305,7 @@ export class DDrawWebGPUExecutor {
             colorKeyHigh: zero,
             enableColorKey: false,
         });
+        this.notePendingBlit(srcState.gpuTexture, dstState.gpuTexture);
 
         setAuthorityGpu(dstState);
 
@@ -3960,6 +3988,7 @@ export class DDrawWebGPUExecutor {
             const layout = getSurfaceFormatLayout(sub.format, w, h);
             const pitch = Math.max(sub.pitch, layout.pitch);
             const rgba = decodeSurfaceFormatToRgba8(mem, sub.surfacePtr, w, h, pitch, sub.format, undefined, sub.srcColorKey);
+            noteTextureWrite(state.gpuTexture);
             this.queue.writeTexture(
                 { texture: state.gpuTexture, mipLevel: i + 1 },
                 rgba as any,

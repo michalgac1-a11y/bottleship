@@ -1738,6 +1738,22 @@ const GPU_TEXTURE_POOL_MAX_PER_KEY = 16;
 // @transient(host GPU textures)
 const gpuTexturePool: Map<string, GPUTexture[]> = new Map();
 
+/**
+ * A queue-level texture write runs before any command buffer not yet submitted. The ddraw
+ * executor keeps HUD blits open in its encoder across calls, so it must hear about a write
+ * to a texture one of them samples and submit them first.
+ */
+// @transient(installed by the live ddraw executor and cleared when it is destroyed; holds no guest state)
+let textureWriteListener: ((texture: GPUTexture) => void) | null = null;
+
+export function setTextureWriteListener(listener: ((texture: GPUTexture) => void) | null): void {
+    textureWriteListener = listener;
+}
+
+export function noteTextureWrite(texture: GPUTexture): void {
+    textureWriteListener?.(texture);
+}
+
 function texturePoolKey(w: number, h: number, format: GPUTextureFormat, usage: GPUTextureUsageFlags): string {
     return `${w}x${h}_${format}_${usage}`;
 }
@@ -1793,6 +1809,7 @@ export function createGPUTexture(
         const pool = gpuTexturePool.get(key);
         if (pool && pool.length > 0) {
             texture = pool.pop()!;
+            noteTextureWrite(texture);
         } else {
             texture = device.createTexture({
                 size: { width, height, depthOrArrayLayers: 1 },
@@ -1839,6 +1856,7 @@ function uploadPartialRegion(
     scratch?: Uint8Array,
     format?: GPUTextureFormat
 ): void {
+    noteTextureWrite(texture);
     const dirtyWidth = dirtyRegion.right - dirtyRegion.left;
     const dirtyHeight = dirtyRegion.bottom - dirtyRegion.top;
 
@@ -1916,6 +1934,7 @@ export function uploadRGB565ToGPU(
     height: number,
     pitch: number
 ): void {
+    noteTextureWrite(texture);
     const pixels = width * height;
     const isPacked = pitch === width * 2; // RGB565 is 2 bytes per pixel
 
@@ -2006,6 +2025,7 @@ export function uploadToGPUTexture(
     format?: GPUTextureFormat,
     dirtyRegion?: { left: number; top: number; right: number; bottom: number }
 ): void {
+    noteTextureWrite(texture);
     // Partial upload optimization for small regions (cursor/sprite tiles)
     if (dirtyRegion) {
         const dirtyWidth = dirtyRegion.right - dirtyRegion.left;

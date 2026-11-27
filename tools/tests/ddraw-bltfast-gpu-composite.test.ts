@@ -6,6 +6,10 @@
  * guest memory first — a download of the whole back buffer, every frame. The copy composites
  * on the GPU instead, as Blt's mixed path does. A frame the game builds on the CPU (a 2D
  * menu) has nothing to download and stays a plain memory copy.
+ *
+ * The composite is only recorded: a submit per digit is what a HUD cost, so BltFast leaves
+ * the blit in the executor's open encoder (ddraw-hud-blit-batching.test.ts covers why that
+ * stays correct).
  */
 import { describe, expect, test } from "bun:test";
 import { Mem } from "../../src/worker/core/memory/mem-accessor";
@@ -82,7 +86,7 @@ describe("BltFast onto a surface whose pixels are on the GPU", () => {
         const before = dst.version;
 
         expect(blt(10, 6, DDBLTFAST_SRCCOLORKEY)).toBe(DD_OK);
-        expect(calls).toEqual([`gpu keyed 0,0,${SPRITE},${SPRITE} -> 10,6,${10 + SPRITE},${6 + SPRITE}`, "flush"]);
+        expect(calls).toEqual([`gpu keyed 0,0,${SPRITE},${SPRITE} -> 10,6,${10 + SPRITE},${6 + SPRITE}`]);
         expect(dstPixel(11, 6)).toBe(0);
         // The blit is a new version of the surface, written by the GPU: a copy of the old
         // version that was read back earlier must not pass for the current pixels.
@@ -97,7 +101,7 @@ describe("BltFast onto a surface whose pixels are on the GPU", () => {
         const { dst, calls, blt } = setup();
         setAuthorityGpu(dst);
         expect(blt(0, 8, 0)).toBe(DD_OK);
-        expect(calls).toEqual([`gpu copy 0,0,${SPRITE},${SPRITE} -> 0,8,${SPRITE},${8 + SPRITE}`, "flush"]);
+        expect(calls).toEqual([`gpu copy 0,0,${SPRITE},${SPRITE} -> 0,8,${SPRITE},${8 + SPRITE}`]);
     });
 
     test("a frame built on the CPU stays a memory copy", () => {
