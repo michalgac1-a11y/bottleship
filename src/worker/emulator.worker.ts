@@ -16,6 +16,7 @@ import { adoptProcessStartupInfo } from "./core/process-startup-info";
 import { adoptProcessIpc, beginProcessIpcLifetime } from "./core/process-ipc";
 import { adoptProcessNetworkNamespace, getProcessNetworkNamespace, beginProcessNetworkLifetime, finishProcessNetworkLifetime, flushProcessNetworkNamespace } from "./core/process-network";
 import type { RegistryMutation } from "./runtime/filesystem/registry";
+import { configureCloudSync, pullBeforeBoot, pushNow } from "./runtime/filesystem/cloud-sync";
 import { ChildSessionTransport } from './core/child-session';
 import { ChildFrameClock } from './core/child-frame-clock';
 
@@ -1881,6 +1882,12 @@ const loadBundleImpl = async (payload: { data?: Uint8Array; url?: string; blob?:
     // Host overlay/title: surface the manifest display name as soon as we know it
     // (covers ?game=dev&load=… where the shell would otherwise keep saying "Dev").
     postBundleMeta(bundle.manifest, gameId);
+    // Server-side saves: bring the player's container in before the overlay is opened and
+    // scanned. A same-game reload keeps its open overlay (initOverlay returns early), whose
+    // caches would hide imported files, so only a fresh open pulls.
+    if (!system.fileSystem.hasOverlayFor(gameId)) {
+        await pullBeforeBoot(gameId, () => system.drainDurableState());
+    }
     await system.fileSystem.initOverlay(gameId);
     await system.fileSystem.ensureOverlayIndex();
     // Filled after manifest config is applied; AOT versioning depends on CPU flags.
@@ -3662,6 +3669,17 @@ const handleWorkerMessage = (event: MessageEvent): void => {
 
   if (message?.type === "set_network") {
     applySessionNetwork(message.network);
+    return;
+  }
+
+  if (message?.type === "set_sync") {
+    configureCloudSync(typeof message.playerCode === "string" ? message.playerCode : "",
+      typeof message.endpoint === "string" ? message.endpoint : "");
+    return;
+  }
+
+  if (message?.type === "flush_saves") {
+    void pushNow();
     return;
   }
 

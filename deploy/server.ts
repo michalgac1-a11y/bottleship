@@ -1,4 +1,5 @@
 import { wgbEtag } from "./wgb-etag";
+import { createSaveHandler } from "./saves";
 /**
  * Production static file server.
  * - Adds COOP/COEP headers (required for SharedArrayBuffer / cross-origin isolation)
@@ -14,6 +15,8 @@ import { wgbEtag } from "./wgb-etag";
  *   BS_AUTH_USER   enable HTTP Basic auth for the whole site when both are set
  *   BS_AUTH_PASS   (private stands). /healthz stays open for container probes.
  *   BS_AUTH_REALM  realm shown in the browser prompt (default "BottleShip")
+ *   BS_SAVES_DIR   enable server-side saves at /api/saves/* (see saves.ts), stored here
+ *   BS_HOST        listen address (default 0.0.0.0)
  */
 import path from "path";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -21,6 +24,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 const DIST = path.resolve(process.env.BS_DIST_DIR ?? path.join(import.meta.dir, "..", "dist"));
 const APPS = process.env.BS_APPS_DIR ? path.resolve(process.env.BS_APPS_DIR) : null;
 const PORT = parseInt(process.env.PORT ?? "5173");
+const HOST = process.env.BS_HOST ?? "0.0.0.0";
+const SAVES = process.env.BS_SAVES_DIR ? path.resolve(process.env.BS_SAVES_DIR) : null;
 
 const AUTH_USER = process.env.BS_AUTH_USER ?? "";
 const AUTH_PASS = process.env.BS_AUTH_PASS ?? "";
@@ -48,6 +53,8 @@ const COOP_COEP = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Embedder-Policy": "require-corp",
 };
+
+const handleSaves = SAVES ? createSaveHandler(SAVES, COOP_COEP) : null;
 
 /** Compare over fixed-width digests so the check leaks neither length nor prefix. */
 function secretEquals(a: string, b: string): boolean {
@@ -131,7 +138,7 @@ async function serveFile(filePath: string, req: Request, extraHeaders: Record<st
 
 Bun.serve({
     port: PORT,
-    hostname: "0.0.0.0",
+    hostname: HOST,
     async fetch(req) {
         const url = new URL(req.url);
         let pathname = decodeURIComponent(url.pathname);
@@ -145,6 +152,8 @@ Bun.serve({
                 headers: { "WWW-Authenticate": `Basic realm="${AUTH_REALM}", charset="UTF-8"`, ...COOP_COEP },
             });
         }
+
+        if (handleSaves && pathname.startsWith("/api/saves/")) return handleSaves(req, pathname);
 
         // Bundles live on their own mount, not in dist (multi-GB, uploaded separately).
         if (APPS && pathname.startsWith("/apps/")) {
@@ -178,6 +187,7 @@ Bun.serve({
     },
 });
 
-console.log(`Serving ${DIST} on http://0.0.0.0:${PORT}`);
+console.log(`Serving ${DIST} on http://${HOST}:${PORT}`);
+if (SAVES) console.log(`  /api/saves/* → ${SAVES}`);
 if (APPS) console.log(`  /apps/* → ${APPS}`);
 console.log(`  auth: ${AUTH_ENABLED ? `Basic (user "${AUTH_USER}")` : "disabled"}`);

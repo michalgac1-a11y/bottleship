@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { installCloudSaves } from "./cloud-saves";
 import { SessionWorker } from './session-worker';
 import { AudioPauseSync } from "../audio/pause-sync";
 import { ChildSessionSurface } from './child-session-surface';
@@ -1104,6 +1105,8 @@ export default function App() {
         }
         if (Object.keys(merged).length) console.info("[bs] replayed debug flags:", merged);
       } catch { /* corrupt/no flags */ }
+      // Server-side saves (player code), when the site offers them. Posted before any game loads.
+      void installCloudSaves(globalWorker as unknown as Worker);
       (window as any).dbgFlag = (key: string, value: unknown, opts?: { scope?: "session" | "global" }) => {
         if (key === "__hostTools" && !session) {
           throw new Error("dbgFlag('__hostTools', ...): a ?bs=<session> URL is required");

@@ -1,4 +1,5 @@
 import { diskWgbEtag } from "./deploy/wgb-etag";
+import { createSaveHandler } from "./deploy/saves";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import basicSsl from "@vitejs/plugin-basic-ssl";
@@ -90,6 +91,31 @@ function harnessHealthPlugin(): Plugin {
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/plain");
         res.end("OK");
+      });
+    },
+  };
+}
+
+// Dev-only: the production server's /api/saves (deploy/saves.ts) when BS_DEV_SAVES_DIR is set,
+// so the player-code flow can be exercised against `bun run dev`. Needs Vite running on Bun.
+function devSavesPlugin(): Plugin {
+  return {
+    name: "dev-saves",
+    configureServer(server) {
+      const dir = process.env.BS_DEV_SAVES_DIR;
+      if (!dir) return;
+      const handle = createSaveHandler(path.resolve(dir), {});
+      server.middlewares.use("/api/saves/", async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
+        const body = req.method === "PUT" ? Buffer.concat(chunks) : undefined;
+        const reply = await handle(new Request(`http://dev${req.originalUrl}`, { method: req.method, headers, body }),
+          decodeURIComponent(new URL(req.originalUrl ?? "/", "http://dev").pathname));
+        res.statusCode = reply.status;
+        reply.headers.forEach((v, k) => res.setHeader(k, v));
+        res.end(Buffer.from(await reply.arrayBuffer()));
       });
     },
   };
@@ -228,6 +254,7 @@ export default defineConfig({
   plugins: [
     audioWorkletPlugin(),
     harnessHealthPlugin(),
+    devSavesPlugin(),
     serveWgbFromDisk(),
     copyPublicDirExceptApps(),
     ...useSsl ? [basicSsl()] : [],

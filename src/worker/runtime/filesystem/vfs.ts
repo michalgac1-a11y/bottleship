@@ -1,3 +1,4 @@
+import { noteGuestWrite } from "./cloud-sync";
 import { enterIoReadPolicy, restoreIoReadPolicy, type IoReadPolicy } from "./io-read-policy";
 import { isRangeReadableEntry, ZipArchive, ZipEntry } from "@bottleship/formats/zip";
 import { LruCache } from "../../core/collections/lru-cache";
@@ -330,6 +331,9 @@ export class VirtualFileSystem {
     private overlay: OpfsOverlay | null = null;
     /** gameId the current overlay is rooted at — re-init when it changes (game switch). */
     private overlayGameId: string | null = null;
+
+    /** Whether the overlay for `gameId` is already open (initOverlay would keep it). */
+    hasOverlayFor(gameId: string): boolean { return this.overlay !== null && this.overlayGameId === gameId; }
     /** Chunk size for readInto async path to avoid huge temp buffers (256KB) */
     private static readonly READ_INTO_CHUNK = 256 * 1024;
     /** Sequential read-ahead chunk size (512KB) */
@@ -1301,6 +1305,7 @@ export class VirtualFileSystem {
             if (written < 0) return -1;
             // Harness fileWritten event (gated — this is the hot guest-write path).
             if (harnessBus.fileEvents && written > 0) harnessBus.emit("fileWritten", { path: handle.path, offset, length: written, sync: true });
+            if (written > 0) noteGuestWrite();
             if (appendOnly) this.setPosition(handle, offset, 0);
             this.advanceCursor(handle, written);
             return written;
@@ -1330,6 +1335,7 @@ export class VirtualFileSystem {
                 : await this.overlay.writeFile(handle.path, offset, data);
             const writeTime = performance.now() - writeStart;
             if (harnessBus.fileEvents && written > 0) harnessBus.emit("fileWritten", { path: handle.path, offset, length: written, sync: false });
+            if (written > 0) noteGuestWrite();
             if (appendOnly) this.setPosition(handle, offset, 0);
             this.advanceCursor(handle, written);
             // Promote source to overlay so subsequent reads from this handle see written data
