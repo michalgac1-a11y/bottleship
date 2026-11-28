@@ -2087,8 +2087,12 @@ export default function App() {
         void audioEngine?.resumeIfNotPaused();
       }
 
-      const vk = hardwareKeyVk(event.code, event.keyCode);
-      inputDevice.setKey(vk, state === 1, "hw-key", state === 1 ? hardwareKeyText(event) : undefined);
+      // While the pointer is locked the browser keeps ESC for itself (it releases the lock),
+      // so the key below it (Backquote / tilde) stands in for the guest's ESC.
+      const locked = pointerLockedRef.current || document.pointerLockElement === canvas;
+      const escStandIn = locked && event.code === "Backquote";
+      const vk = escStandIn ? 0x1B : hardwareKeyVk(event.code, event.keyCode);
+      inputDevice.setKey(vk, state === 1, "hw-key", state === 1 && !escStandIn ? hardwareKeyText(event) : undefined);
       inputDevice.commit();
       recordSample(inputView, vk, state);
     };

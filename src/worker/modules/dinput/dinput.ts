@@ -119,6 +119,9 @@ const DIMOFS_BUTTON7 = 19;
 // DIPROP constants (MAKEDIPROP(n) — the "GUID" argument is just the integer)
 const DIPROP_BUFFERSIZE = 1;
 const DIPROP_AXISMODE = 2;
+const DIDF_ABSAXIS = 1;
+const DIPROPAXISMODE_ABS = 0;
+const DIPROPAXISMODE_REL = 1;
 const DIPROP_GRANULARITY = 3;
 const DIPROP_RANGE = 4;
 const DIPROP_KEYNAME = 20;
@@ -494,6 +497,11 @@ export interface SavedInputDevice {
     actionMapGuid: string;
     seq: number;
     mousePollPrevButtons: number;
+    /** Absent in savestates written before DIPROP_AXISMODE was honoured: relative, origin 0. */
+    mouseAxisAbsolute?: boolean;
+    mouseAbsX?: number;
+    mouseAbsY?: number;
+    mouseAbsZ?: number;
 }
 
 export interface DInputSavestate {
@@ -505,6 +513,7 @@ export const SAVED_INPUT_DEVICE_KEYS = stateKeys<SavedInputDevice>({
     base: true, deviceType: true, dataFormat: true, isDI8: true, dataSize: true, acquired: true, inputLost: true,
     exclusive: true, lastMouseX: true, lastMouseY: true, notifyEvent: true, isActionMapped: true, actionMap: true,
     actionMapGuid: true, seq: true, mousePollPrevButtons: true,
+    mouseAxisAbsolute: true, mouseAbsX: true, mouseAbsY: true, mouseAbsZ: true,
 });
 
 export const DINPUT_DEVICE_FIELDS = {
@@ -512,6 +521,7 @@ export const DINPUT_DEVICE_FIELDS = {
     lastMouseX: 'save', lastMouseY: 'save', lastDInputAccumX: 'derive', lastDInputAccumY: 'derive', mouseInitialized: 'derive',
     notifyEvent: 'save', isActionMapped: 'save', actionMap: 'save', actionMapGuid: 'save', seq: 'save', mousePollPrevButtons: 'save',
     actionDataPending: 'transient', actionDataOverflowed: 'transient', mouseLatchEpoch: 'derive',
+    mouseAxisAbsolute: 'save', mouseAbsX: 'save', mouseAbsY: 'save', mouseAbsZ: 'save',
 } as const satisfies Record<string, FieldPolicy>;
 
 export const DINPUT_FIELDS = {
@@ -547,6 +557,13 @@ export class DirectInputDeviceObject extends BaseComObject {
     public lastDInputAccumX = 0;  // last-seen value of the SAB running accumulator
     public lastDInputAccumY = 0;
     public mouseInitialized = false;
+    /** DIPROP_AXISMODE = DIPROPAXISMODE_ABS on a mouse: GetDeviceState reports each axis as
+     *  the running sum of its motion (origin arbitrary, here the first read) instead of the
+     *  motion since the previous read. */
+    public mouseAxisAbsolute = false;
+    public mouseAbsX = 0;
+    public mouseAbsY = 0;
+    public mouseAbsZ = 0;
     /** Event handle SetEventNotification armed, or 0. Signalled whenever this device's
      *  buffer gains data — the app's input thread waits on it instead of polling. */
     public notifyEvent = 0;
@@ -574,6 +591,7 @@ export class DirectInputDeviceObject extends BaseComObject {
             lastMouseX: o.lastMouseX, lastMouseY: o.lastMouseY, notifyEvent: o.notifyEvent,
             isActionMapped: o.isActionMapped, actionMap: structuredClone(o.actionMap), actionMapGuid: o.actionMapGuid,
             seq: o.seq, mousePollPrevButtons: o.mousePollPrevButtons,
+            mouseAxisAbsolute: o.mouseAxisAbsolute, mouseAbsX: o.mouseAbsX, mouseAbsY: o.mouseAbsY, mouseAbsZ: o.mouseAbsZ,
         };
     }
 
@@ -593,6 +611,10 @@ export class DirectInputDeviceObject extends BaseComObject {
         o.actionMap = structuredClone(d.actionMap);
         o.actionMapGuid = d.actionMapGuid;
         o.seq = d.seq;
+        o.mouseAxisAbsolute = d.mouseAxisAbsolute ?? false;
+        o.mouseAbsX = d.mouseAbsX ?? 0;
+        o.mouseAbsY = d.mouseAbsY ?? 0;
+        o.mouseAbsZ = d.mouseAbsZ ?? 0;
         o.mousePollPrevButtons = d.mousePollPrevButtons;
         if (o.notifyEvent) notifyRegistry.setEventNotification(o, o.notifyEvent);
         if (o.acquired && o.exclusive && o.deviceType === "mouse") setExclusiveMouseOwner(o, true);
@@ -1301,6 +1323,10 @@ export class DInput implements IModule {
             if (device) {
                 device.dataSize = dwDataSize;
                 device.dataFormat = this.resolveDataFormat(device.deviceType, dwDataSize);
+                // DIDATAFORMAT.dwFlags picks the axis mode: DIDF_ABSAXIS (1) or DIDF_RELAXIS (2).
+                // A mouse format such as c_dfDIMouse2 carries RELAXIS; a title may build its own
+                // with ABSAXIS and never touch DIPROP_AXISMODE.
+                if (device.deviceType === "mouse") device.mouseAxisAbsolute = (dwFlags & DIDF_ABSAXIS) !== 0;
             }
 
             Logger.log(LogCategory.SYSTEM, `IDirectInputDeviceA_SetDataFormat: this=0x${thisPtr.toString(16)}, size=${dwSize}, objSize=${dwObjSize}, flags=0x${dwFlags.toString(16)}, dataSize=${dwDataSize}, objs=${dwNumObjs}`);
@@ -1465,6 +1491,17 @@ export class DInput implements IModule {
                 return DI_OK;
             }
 
+            if ((rguidProp & 0xFFFF0000) === 0 && rguidProp === DIPROP_AXISMODE) {
+                const device = this.getDevice(thisPtr);
+                if (device?.deviceType === "mouse") {
+                    const freshMem = this.getMemory();
+                    const view = new DataView(freshMem.buffer, freshMem.byteOffset, freshMem.byteLength);
+                    // DIPROPDWORD.dwData: DIPROPAXISMODE_ABS = 0, DIPROPAXISMODE_REL = 1.
+                    device.mouseAxisAbsolute = view.getUint32(pdiph + 16, true) === DIPROPAXISMODE_ABS;
+                }
+                return DI_OK;
+            }
+
             Logger.verbose(LogCategory.SYSTEM, `IDirectInputDeviceA_SetProperty: prop=0x${rguidProp.toString(16)} (stub)`);
             return DI_OK;
         };
@@ -1527,12 +1564,13 @@ export class DInput implements IModule {
             }
 
             if ((rguidProp & 0xFFFF0000) === 0 && rguidProp === DIPROP_AXISMODE) {
-                // DIPROPAXISMODE_REL=0 (mouse default), _ABS=1 (joystick default).
+                // DIPROPAXISMODE_ABS=0 (joystick default), DIPROPAXISMODE_REL=1 (mouse default).
                 const freshMem = this.getMemory();
                 const view = new DataView(freshMem.buffer, freshMem.byteOffset, freshMem.byteLength);
                 const device = this.getDevice(thisPtr);
-                const abs = device?.deviceType === "joystick" || device?.deviceType === "gamepad";
-                view.setUint32(pdiph + 16, abs ? 1 : 0, true);
+                const abs = device?.deviceType === "joystick" || device?.deviceType === "gamepad"
+                    || (device?.deviceType === "mouse" && device.mouseAxisAbsolute);
+                view.setUint32(pdiph + 16, abs ? DIPROPAXISMODE_ABS : DIPROPAXISMODE_REL, true);
                 return DI_OK;
             }
 
@@ -2547,12 +2585,22 @@ export class DInput implements IModule {
                 device.mouseInitialized = true;
             }
 
+            let dz = inputManager.consumeDInputWheel();
+            if (device?.mouseAxisAbsolute) {
+                device.mouseAbsX = (device.mouseAbsX + dx) | 0;
+                device.mouseAbsY = (device.mouseAbsY + dy) | 0;
+                device.mouseAbsZ = (device.mouseAbsZ + dz) | 0;
+                dx = device.mouseAbsX;
+                dy = device.mouseAbsY;
+                dz = device.mouseAbsZ;
+            }
+
             // Write DIMOUSESTATE into guest memory (use fresh mem — v86 may reallocate)
             const curMem = this.getMemory();
             const curView = new DataView(curMem.buffer, curMem.byteOffset, curMem.byteLength);
             curView.setInt32(lpvData, dx, true);      // lX
             curView.setInt32(lpvData + 4, dy, true);   // lY
-            curView.setInt32(lpvData + 8, inputManager.consumeDInputWheel(), true); // lZ
+            curView.setInt32(lpvData + 8, dz, true);   // lZ
 
             // Browser buttons bitmask: 1=L, 2=R, 4=M, 8=X1(back), 16=X2(forward).
             // Immediate mode reports the LEVEL — but a press the host published and
