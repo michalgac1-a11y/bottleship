@@ -48,7 +48,8 @@ import ManifestEditorModal from "../wizard/ManifestEditorModal";
 import { listAddedGames, removeAddedGame, type AddedGame } from "../wgb-library";
 import { ensurePersistentStorageRequested } from "../storage-manager";
 import { loadGamesCatalog } from "../games-catalog";
-import { browserPolicyBlock, loadDeploymentConfig } from "../deployment-config";
+import { browserPolicyBlock, loadDeploymentConfig, type SingleGameConfig } from "../deployment-config";
+import SingleGameScreen from "../library/SingleGameScreen";
 import { DEFAULT_QUALITY, mergeQuality, parseStoredQuality, serializeStoredQuality } from "../worker/core/quality-config";
 import type { QualityConfig } from "../worker/core/quality-config";
 import type { InternalScaleSupport } from "../worker/backends/webgpu/shared/internal-resolution";
@@ -448,7 +449,10 @@ export default function App() {
     return saved !== null ? saved === 'true' : false; // Default: disabled
   });
   const [devPanelOpen, setDevPanelOpen] = useState(() => {
-    if (new URLSearchParams(window.location.search).get('game') === 'dev') return true;
+    const params = new URLSearchParams(window.location.search);
+    // A one-game site launches through the dev workspace but is not a developer session.
+    if (params.get('solo') === '1') return false;
+    if (params.get('game') === 'dev') return true;
     try { return localStorage.getItem('bottleship_dev_panel') === 'true'; } catch { return false; }
   });
   const toggleDevPanel = useCallback(() => {
@@ -570,11 +574,17 @@ export default function App() {
   // A deployment may admit only the browser it was rehearsed on (see deployment-config).
   // undefined = policy not loaded yet; null = allowed.
   const [policyBlock, setPolicyBlock] = useState<string | null | undefined>(undefined);
+  // undefined = deployment.json not read yet; null = an ordinary multi-game site.
+  const [singleGame, setSingleGame] = useState<SingleGameConfig | null | undefined>(undefined);
   useEffect(() => {
     let cancelled = false;
     loadDeploymentConfig().then(
-      (cfg) => { if (!cancelled) setPolicyBlock(browserPolicyBlock(cfg, browserSupport.detectedBrowser)); },
-      () => { if (!cancelled) setPolicyBlock(null); },
+      (cfg) => {
+        if (cancelled) return;
+        setPolicyBlock(browserPolicyBlock(cfg, browserSupport.detectedBrowser));
+        setSingleGame(cfg.singleGame?.gameId ? cfg.singleGame : null);
+      },
+      () => { if (!cancelled) { setPolicyBlock(null); setSingleGame(null); } },
     );
     return () => { cancelled = true; };
   }, [browserSupport.detectedBrowser]);
@@ -3056,6 +3066,11 @@ export default function App() {
       }}
     />
   );
+
+  if (!gameIdFromUrl && singleGame === undefined) return null;
+  if (!gameIdFromUrl && singleGame) {
+    return <SingleGameScreen config={singleGame} blockedMessage={browserUnsupportedMessage} />;
+  }
 
   if (!gameIdFromUrl) {
     return (

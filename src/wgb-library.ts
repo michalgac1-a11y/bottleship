@@ -92,6 +92,33 @@ async function cachedFile(key: string): Promise<File | null> {
   }
 }
 
+/** The manifest gameId inside a .wgb file, or null when it has none / is not a bundle. */
+export async function readBundleGameId(file: File): Promise<string | null> {
+  const { manifest } = await readCardMeta(file.name, file);
+  return typeof manifest?.gameId === "string" ? manifest.gameId : null;
+}
+
+/** The cached bundle (wgb-cache key) whose manifest carries `gameId`, if any. */
+export async function findAddedGameByGameId(gameId: string): Promise<string | null> {
+  try {
+    const cacheDir = await (await bottleshipDir()).getDirectoryHandle("wgb-cache");
+    for await (const [name, handle] of (cacheDir as any).entries()) {
+      if (handle.kind !== "file" || !name.toLowerCase().endsWith(".wgb")) continue;
+      if (await readBundleGameId(await (handle as FileSystemFileHandle).getFile()) === gameId) return name;
+    }
+  } catch { /* no cache yet */ }
+  return null;
+}
+
+/** Copy a player's .wgb into wgb-cache (where /apps/byo/<key> is served from) and return its key. */
+export async function addBundleFile(file: File): Promise<string> {
+  const cacheDir = await (await bottleshipDir(true)).getDirectoryHandle("wgb-cache", { create: true });
+  const handle = await cacheDir.getFileHandle(file.name, { create: true });
+  const writable = await handle.createWritable();
+  await file.stream().pipeTo(writable);
+  return file.name;
+}
+
 /** Load the full per-bundle override DB ({ "<key>": {…} }). */
 export async function loadOverrides(): Promise<Record<string, ManifestOverride>> {
   try {

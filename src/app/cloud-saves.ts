@@ -22,7 +22,7 @@ const STATUS_TEXT: Record<string, string> = {
     error: "Błąd zapisu na serwerze",
 };
 
-function readCode(): string {
+export function readCode(): string {
     try { return localStorage.getItem(STORE_KEY) ?? ""; } catch { return ""; }
 }
 
@@ -42,7 +42,7 @@ function normalize(code: string): string {
     return code.trim().toUpperCase().replace(/\s+/g, "");
 }
 
-async function serverHasSaves(): Promise<boolean> {
+export async function serverHasSaves(): Promise<boolean> {
     try {
         const res = await fetch(`${ENDPOINT}/probe`, { cache: "no-store" });
         return res.status === 401;
@@ -72,7 +72,15 @@ export async function installCloudSaves(worker: Worker): Promise<void> {
         badge.style.borderColor = s.state === "error" ? "#e66" : "#fff3";
     };
     show({ state: code ? "ready" : "off" });
-    badge.onclick = () => openDialog();
+    const openDialog = () => {
+        void askPlayerCode(code).then((next) => {
+            if (!next) return;
+            code = next;
+            send();
+            show({ state: "ready" });
+        });
+    };
+    badge.onclick = openDialog;
     document.body.appendChild(badge);
 
     worker.addEventListener("message", (e: MessageEvent) => {
@@ -83,7 +91,12 @@ export async function installCloudSaves(worker: Worker): Promise<void> {
     });
     if (!code) openDialog();
 
-    function openDialog(): void {
+}
+
+/** Show the player-code dialog. Resolves with the saved code (also stored), or null when
+ *  the player closed it. */
+export function askPlayerCode(current: string, beforeStart = false): Promise<string | null> {
+    return new Promise((resolve) => {
         const shade = document.createElement("div");
         shade.style.cssText = "position:fixed;inset:0;z-index:9001;background:#000a;display:flex;" +
             "align-items:center;justify-content:center;padding:16px;font:15px/1.5 system-ui,sans-serif;color:#eee";
@@ -93,28 +106,28 @@ export async function installCloudSaves(worker: Worker): Promise<void> {
             <p style="margin:0 0 14px;color:#aab">Twoje zapisy gry są trzymane na serwerze pod tym kodem.
               Na innym komputerze wpisz ten sam kod, a gra wczyta Twój zapis. Zachowaj go — kto zna kod,
               ma dostęp do Twoich zapisów.</p>
-            <input name="username" autocomplete="username" value="Kod gracza" readonly
-              style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none" tabindex="-1">
-            <input name="password" type="text" autocomplete="current-password" spellcheck="false"
+            <input name="code" type="text" autocomplete="off" spellcheck="false"
               placeholder="np. K7QF2-M9XPA-…" style="width:100%;box-sizing:border-box;padding:10px;font:16px monospace;
               border-radius:8px;border:1px solid #445;background:#0e1116;color:#fff">
             <p data-err style="margin:6px 0 0;color:#e88;min-height:1.5em;font-size:13px"></p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-              <button type="submit" style="padding:9px 14px;border-radius:8px;border:0;background:#f2b705;color:#111;font-weight:600;cursor:pointer">Zapisz kod</button>
+              <button type="submit" style="padding:9px 14px;border-radius:8px;border:0;background:#f2b705;color:#111;font-weight:600;cursor:pointer">${beforeStart ? "Zapisz kod i graj" : "Zapisz kod"}</button>
               <button type="button" data-new style="padding:9px 14px;border-radius:8px;border:1px solid #556;background:none;color:#eee;cursor:pointer">Nowy kod</button>
               <button type="button" data-copy style="padding:9px 14px;border-radius:8px;border:1px solid #556;background:none;color:#eee;cursor:pointer">Kopiuj</button>
-              <button type="button" data-close style="padding:9px 14px;border-radius:8px;border:1px solid #556;background:none;color:#eee;cursor:pointer;margin-left:auto">Zamknij</button>
+              <button type="button" data-close style="padding:9px 14px;border-radius:8px;border:1px solid #556;background:none;color:#eee;cursor:pointer;margin-left:auto">${beforeStart ? "Graj bez zapisu" : "Zamknij"}</button>
             </div>
-            <p style="margin:12px 0 0;color:#889;font-size:13px">Kod działa od następnego uruchomienia gry. Jeśli gra już działa, uruchom ją ponownie, aby wczytać zapis — do tego czasu nic nie zostanie wysłane na serwer.</p>
+            <p style="margin:12px 0 0;color:#889;font-size:13px">${beforeStart
+                ? "Masz już kod z innego komputera? Wklej go powyżej zamiast nowego."
+                : "Kod działa od następnego uruchomienia gry. Jeśli gra już działa, uruchom ją ponownie, aby wczytać zapis — do tego czasu nic nie zostanie wysłane na serwer."}</p>
           </form>`;
         const form = shade.querySelector("form")!;
-        const input = form.querySelector<HTMLInputElement>('input[name="password"]')!;
+        const input = form.querySelector<HTMLInputElement>('input[name="code"]')!;
         const err = form.querySelector<HTMLElement>("[data-err]")!;
-        input.value = code || generatePlayerCode();
-        const close = () => shade.remove();
+        input.value = current || generatePlayerCode();
+        const finish = (value: string | null) => { shade.remove(); resolve(value); };
         form.querySelector<HTMLButtonElement>("[data-new]")!.onclick = () => { input.value = generatePlayerCode(); err.textContent = ""; };
         form.querySelector<HTMLButtonElement>("[data-copy]")!.onclick = () => { void navigator.clipboard?.writeText(input.value); };
-        form.querySelector<HTMLButtonElement>("[data-close]")!.onclick = close;
+        form.querySelector<HTMLButtonElement>("[data-close]")!.onclick = () => finish(null);
         form.onsubmit = (e) => {
             e.preventDefault();
             const next = normalize(input.value);
@@ -122,14 +135,18 @@ export async function installCloudSaves(worker: Worker): Promise<void> {
                 err.textContent = "Kod musi mieć co najmniej 16 znaków (litery, cyfry, myślniki).";
                 return;
             }
-            code = next;
-            writeCode(code);
-            send();
-            show({ state: "ready" });
-            close();
+            writeCode(next);
+            finish(next);
         };
         document.body.appendChild(shade);
         input.focus();
         input.select();
-    }
+    });
+}
+
+/** Before a game starts: when the site keeps saves and this browser has no code yet, ask
+ *  for one, so the very first boot already pulls the player's save. */
+export async function ensurePlayerCodeBeforeStart(): Promise<void> {
+    if (readCode() || !(await serverHasSaves())) return;
+    await askPlayerCode("", true);
 }

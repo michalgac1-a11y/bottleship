@@ -16,6 +16,17 @@ export interface DeploymentConfig {
     /** Shown instead of the app when the browser is not on the list. */
     blockedMessage?: string;
     soundFonts?: string[];
+    /** A one-game site: the start page offers only this game (the player supplies its
+     *  .wgb once; later visits launch it straight from the browser's cache). */
+    singleGame?: SingleGameConfig;
+}
+
+export interface SingleGameConfig {
+    /** manifest.json gameId the player's bundle must carry, e.g. "app:pl.skoki2002". */
+    gameId: string;
+    title: string;
+    /** Free text shown next to the file picker (which file to choose). */
+    fileHint?: string;
 }
 
 let cached: DeploymentConfig | null = null;
