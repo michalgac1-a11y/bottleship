@@ -80,6 +80,7 @@ export class VirtualInputDevice {
     private cursorY = 0;
     private boundsW = 1;
     private boundsH = 1;
+    private confine: { left: number; top: number; right: number; bottom: number } | null = null;
 
     private pendingFlush = 0;
     private dirty = false;
@@ -101,6 +102,11 @@ export class VirtualInputDevice {
     setPointerBounds(width: number, height: number): void {
         this.boundsW = Math.max(1, width);
         this.boundsH = Math.max(1, height);
+    }
+
+    /** Guest ClipCursor rect (guest space, right/bottom exclusive), or null. */
+    setPointerConfine(rect: { left: number; top: number; right: number; bottom: number } | null): void {
+        this.confine = rect;
     }
 
     getCursor(): { x: number; y: number } {
@@ -226,8 +232,17 @@ export class VirtualInputDevice {
      * must never swallow motion the guest has not read yet.
      */
     addPointerRelative(dx: number, dy: number, rawDx = dx, rawDy = dy): void {
-        this.cursorX = Math.max(0, Math.min(this.boundsW - 1, this.cursorX + dx));
-        this.cursorY = Math.max(0, Math.min(this.boundsH - 1, this.cursorY + dy));
+        let x = Math.max(0, Math.min(this.boundsW - 1, this.cursorX + dx));
+        let y = Math.max(0, Math.min(this.boundsH - 1, this.cursorY + dy));
+        // ClipCursor confines the pointer, not the device: DirectInput still gets the raw
+        // delta below while the cursor stays inside the rect (right/bottom exclusive).
+        const c = this.confine;
+        if (c) {
+            x = Math.max(c.left, Math.min(c.right - 1, x));
+            y = Math.max(c.top, Math.min(c.bottom - 1, y));
+        }
+        this.cursorX = x;
+        this.cursorY = y;
         const view = this.view;
         if (view) {
             Atomics.add(view, INPUT_INDEX.dinputDX, Math.round(rawDx));

@@ -266,6 +266,17 @@ export class GuestCursorRenderer {
     const x = geo.left - geo.originLeft + (pos.x - shape.hotspotX) * scaleX;
     const y = geo.top - geo.originTop + (pos.y - shape.hotspotY) * scaleY;
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    // The monitor ends at the edge of the guest screen: a pointer parked in a corner (a
+    // ClipCursor to the last pixel is how titles "hide" it) shows only what is on screen.
+    const picLeft = geo.left - geo.originLeft;
+    const picTop = geo.top - geo.originTop;
+    const clipTop = Math.max(0, picTop - y);
+    const clipLeft = Math.max(0, picLeft - x);
+    const clipRight = Math.max(0, x + width - (picLeft + geo.width));
+    const clipBottom = Math.max(0, y + height - (picTop + geo.height));
+    const clip = clipTop || clipLeft || clipRight || clipBottom
+      ? `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)` : "";
+    if (el.style.clipPath !== clip) el.style.clipPath = clip;
     if (el.style.display !== "block") el.style.display = "block";
 
     const status = this.status;

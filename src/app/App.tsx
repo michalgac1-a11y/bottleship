@@ -1707,6 +1707,7 @@ export default function App() {
         const clipped = event.data?.clip === true;
         const rect = clipped ? (event.data?.rect ?? null) : null;
         hostPointerTrackRef.current.setConfine(rect);
+        inputDevice.setPointerConfine(rect);
         relativeIntent.set("clipped", clipped);
         updatePointerLockIntent();
       }
@@ -1735,6 +1736,7 @@ export default function App() {
         relativeIntent.reset();
         hostPointerTrackRef.current.lose();
         hostPointerTrackRef.current.setConfine(null);
+        inputDevice.setPointerConfine(null);
         updatePointerLockIntent();
       }
       if (event.data?.type === "set_cursor_pos") {
